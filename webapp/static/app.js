@@ -354,6 +354,44 @@ function finish(d) {
     .map(([lbl, num]) => `<div class="stat"><span class="num">${num}</span><span class="lbl">${lbl}</span></div>`)
     .join('');
 
+  // Group the failures by cause. A list of 200 identical "problem" badges
+  // tells you nothing; "190 not on this marketplace" tells you what to change.
+  const fails = rows.filter((r) => !r.ok);
+  const causes = { marketplace: 0, signin: 0, none: 0, other: 0 };
+  fails.forEach((r) => {
+    const e = (r.error || '').toLowerCase();
+    if (e.includes('no such product')) causes.marketplace++;
+    else if (e.includes('sign in') || e.includes('signed in')) causes.signin++;
+    else if (e.includes('no reviews found')) causes.none++;
+    else causes.other++;
+  });
+
+  const advice = [];
+  if (causes.marketplace) {
+    advice.push(`<li><strong>${causes.marketplace}</strong> were not on the marketplace you
+      chose. ASINs only work on the Amazon site they belong to. Re-run those with
+      <em>“Work out the marketplace for each product automatically”</em> ticked.</li>`);
+  }
+  if (causes.signin) {
+    advice.push(`<li><strong>${causes.signin}</strong> needed a sign-in for their
+      marketplace. Amazon treats each country's site as a separate login.</li>`);
+  }
+  if (causes.none) {
+    advice.push(`<li><strong>${causes.none}</strong> genuinely have no reviews yet.</li>`);
+  }
+  if (causes.other) {
+    advice.push(`<li><strong>${causes.other}</strong> failed for other reasons — see the
+      list below.</li>`);
+  }
+  const adviceEl = $('fail-advice');
+  if (advice.length) {
+    adviceEl.hidden = false;
+    adviceEl.innerHTML =
+      `<strong>${fails.length} product(s) did not download:</strong><ul>${advice.join('')}</ul>`;
+  } else {
+    adviceEl.hidden = true;
+  }
+
   // Combined file only exists when more than one product returned rows.
   const hasCombined = (d.files || []).length > 0;
   $('combined-head').hidden = !hasCombined;
@@ -361,9 +399,11 @@ function finish(d) {
 
   $('results-rows').innerHTML = rows
     .map((r) => {
+      // Show WHY it failed. "problem — see log" sent people to a collapsed
+      // log that had already scrolled past, which is no help at all.
       const status = r.ok
         ? `${(r.reviews || 0).toLocaleString()} reviews`
-        : `<span class="bad">problem</span>`;
+        : `<span class="bad">problem</span> <span class="muted">${r.error || ''}</span>`;
       const cov = r.summary && r.summary.coverage_pct
         ? `<span class="muted">${r.summary.coverage_pct}% of Amazon’s total</span>`
         : '';

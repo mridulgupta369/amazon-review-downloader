@@ -406,10 +406,16 @@ class BrowserScraper:
             log.warning("segment %s failed: %s", segment.label, exc)
             return 0
 
-        if parsed.total_reviews and self.store.total_reviews_reported is None:
-            self.store.total_reviews_reported = parsed.total_reviews
-        if parsed.total_ratings and self.store.total_ratings_reported is None:
-            self.store.total_ratings_reported = parsed.total_ratings
+        # Only an UNFILTERED page reports the product's real review count. A
+        # star-filtered page says "33 matching customer reviews", which is the
+        # count for that star alone - recording it as the total produced
+        # coverage figures like "600% of Amazon's total".
+        unfiltered = segment.star == "all_stars" and not segment.keyword
+        if unfiltered:
+            if parsed.total_reviews and self.store.total_reviews_reported is None:
+                self.store.total_reviews_reported = parsed.total_reviews
+            if parsed.total_ratings and self.store.total_ratings_reported is None:
+                self.store.total_ratings_reported = parsed.total_ratings
 
         if not parsed.reviews:
             return 0

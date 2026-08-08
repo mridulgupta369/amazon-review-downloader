@@ -202,12 +202,18 @@ def _run_batch(products: list[dict], stars: list[int], coverage: str, formats: l
             # amazon.com and amazon.in needs a sign-in for each. Signing into
             # one and assuming the rest silently scrapes them signed-out.
             signed_in_domains: set[str] = set()
+            # Marketplaces the user declined or timed out on. Without this, a
+            # 200-product list would wait the full timeout again for EVERY
+            # product on that marketplace - hours of nothing.
+            refused_domains: set[str] = set()
 
             def ensure_signed_in(domain: str) -> bool:
                 """Gate scraping on this marketplace. Nothing runs until it passes."""
                 if domain in signed_in_domains or scraper.signed_in(domain):
                     signed_in_domains.add(domain)
                     return True
+                if domain in refused_domains:
+                    return False
 
                 job.awaiting_signin = True
                 scraper.open_signin_page(domain)
@@ -224,6 +230,9 @@ def _run_batch(products: list[dict], stars: list[int], coverage: str, formats: l
                 job.awaiting_signin = False
                 if ok:
                     signed_in_domains.add(domain)
+                else:
+                    # Ask once per marketplace, not once per product.
+                    refused_domains.add(domain)
                 return ok
 
             for index, product in enumerate(products, start=1):
