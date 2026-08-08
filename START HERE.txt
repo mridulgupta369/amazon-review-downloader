@@ -44,14 +44,26 @@ Your web browser opens automatically with the app.
 
 STEP 4 - Sign in to Amazon (first time only)
 --------------------------------------------
-A Chrome window opens on Amazon's sign-in page. Sign in there
-normally.
+The app stops and waits for you here. Nothing is downloaded
+until you are signed in.
 
-The app then carries on by itself - you do not need to press
-anything. It remembers you for next time.
+A Chrome window opens on Amazon's sign-in page:
+
+  1. Switch to that Chrome window.
+  2. Type your Amazon email and password.
+  3. If Amazon texts or emails you a one-time code (OTP),
+     type that in too.
+  4. Wait until you land on the normal Amazon page.
+
+Then just leave it. The download starts by itself the moment
+you are signed in - you do not need to come back and press
+anything.
+
+Take as long as you need. It waits up to 15 minutes.
 
 Why: Amazon only shows about 9 reviews to visitors who are not
 signed in. Signing in is what makes the full download possible.
+You only do this once - it is remembered next time.
 
 
 STEP 5 - Get your files

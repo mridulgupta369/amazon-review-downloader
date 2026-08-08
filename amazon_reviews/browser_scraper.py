@@ -259,15 +259,8 @@ class BrowserScraper:
     def signed_in(self) -> bool:
         return self._auth_cookie_present()
 
-    def prompt_login(self, timeout_s: float = 600) -> bool:
-        """Open the sign-in page and wait for the user to complete it."""
-        self.progress(
-            "\n  " + "=" * 66 + "\n"
-            "  Not signed in. A Chrome window is open at Amazon's sign-in page.\n"
-            "  Sign in there - the run continues automatically once you're through.\n"
-            "  (One time only; the session is saved in the browser profile.)\n"
-            "  " + "=" * 66
-        )
+    def open_signin_page(self) -> None:
+        """Put the browser on Amazon's sign-in page and leave it there."""
         try:
             self._page.goto(
                 f"https://www.{self.domain}/ap/signin", wait_until="domcontentloaded"
@@ -275,15 +268,56 @@ class BrowserScraper:
         except Exception as exc:
             log.debug("could not open sign-in page: %s", exc)
 
-        if self._wait_until(self._auth_cookie_present, timeout_s, "sign-in"):
-            self.progress("  Signed in. Continuing.\n")
-            return True
+    def wait_for_signin(self, timeout_s: float = 900) -> bool:
+        """Block until the user has signed in, or the deadline passes.
 
-        self.progress(
-            f"  Timed out after {int(timeout_s)}s without a sign-in. "
-            "Continuing with whatever is reachable signed-out.\n"
-        )
+        Generous by default: entering a password, then waiting for an OTP text
+        and typing it, routinely takes several minutes. Cutting this short and
+        scraping anyway is worse than useless - Amazon shows a signed-out
+        client about nine reviews, so the run "succeeds" with junk.
+
+        Polls cookies rather than the page, so the user can navigate freely
+        (2FA, CAPTCHA, account chooser) without us interfering.
+        """
+        deadline = time.monotonic() + timeout_s
+        announced = 0.0
+
+        while time.monotonic() < deadline:
+            if self._auth_cookie_present():
+                self.progress("  Signed in. Starting the download.\n")
+                self.on_event(stage="signin_done", message="Signed in. Starting the download.")
+                return True
+            if self.should_stop():
+                return False
+
+            waited = timeout_s - (deadline - time.monotonic())
+            remaining = int(deadline - time.monotonic())
+            if waited - announced >= 15:
+                announced = waited
+                self.on_event(
+                    stage="signin_waiting",
+                    message="Waiting for you to sign in to Amazon...",
+                    waited=int(waited),
+                    remaining=remaining,
+                )
+                self.progress(f"  still waiting for sign-in... ({int(waited)}s)")
+            time.sleep(2)
+
+        self.progress(f"  No sign-in after {int(timeout_s)}s.\n")
         return False
+
+    def prompt_login(self, timeout_s: float = 900) -> bool:
+        """Open the sign-in page and wait for the user to complete it."""
+        self.progress(
+            "\n  " + "=" * 66 + "\n"
+            "  Not signed in. A Chrome window is open at Amazon's sign-in page.\n"
+            "  Sign in there - including any one-time code Amazon texts you.\n"
+            "  The download starts automatically once you are through.\n"
+            "  (One time only; the session is saved in the browser profile.)\n"
+            "  " + "=" * 66
+        )
+        self.open_signin_page()
+        return self.wait_for_signin(timeout_s)
 
     # -- crawling ---------------------------------------------------------
 
@@ -454,10 +488,12 @@ class BrowserScraper:
             new = self.store.add_many(parsed.reviews)
             self.progress(f"  product page: {len(parsed.reviews)} reviews, {new} new")
 
-    def run(self, plan: list[Segment]) -> ReviewStore:
-        self._seed_from_product_page()
-
-        if not self.signed_in():
+    def run(self, plan: list[Segment], handle_login: bool = True) -> ReviewStore:
+        # Sign-in must be settled BEFORE touching a product page, or the user
+        # is told to sign in while staring at a product listing. A batch
+        # handles it once up front and passes handle_login=False here, so
+        # they are not re-prompted for every product.
+        if handle_login and not self.signed_in():
             if self.headless:
                 self.progress(
                     "  Warning: not signed in and running headless. Amazon limits "
@@ -466,6 +502,8 @@ class BrowserScraper:
                 )
             else:
                 self.prompt_login()
+
+        self._seed_from_product_page()
 
         plateau = 0
         current_phase = plan[0].phase if plan else "core"

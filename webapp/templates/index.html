@@ -89,6 +89,42 @@
     <p class="note warn" id="form-error" hidden></p>
   </section>
 
+  <!-- ---------------- sign-in gate ---------------- -->
+  <section class="card signin-card" id="signin" hidden>
+    <div class="signin-head">
+      <span class="spinner"></span>
+      <h2>Sign in to Amazon to continue</h2>
+    </div>
+
+    <p class="signin-lead">
+      A Chrome window has opened at Amazon's sign-in page. Nothing is downloaded
+      until you are signed in.
+    </p>
+
+    <ol class="steps">
+      <li>Switch to the <strong>Chrome window</strong> that just opened.</li>
+      <li>Enter your Amazon <strong>email and password</strong>.</li>
+      <li>If Amazon texts or emails you a <strong>one-time code (OTP)</strong>,
+          type it in.</li>
+      <li>Wait until you land on the normal Amazon page.</li>
+    </ol>
+
+    <p class="signin-auto">
+      <strong>You don't need to come back here.</strong> The download starts by
+      itself the moment you are signed in.
+    </p>
+
+    <div class="signin-foot">
+      <span class="waiting-for" id="signin-timer">waiting…</span>
+      <button id="signin-cancel" class="ghost danger">Cancel</button>
+    </div>
+
+    <p class="hint">
+      Why: Amazon shows only about nine reviews to visitors who are not signed
+      in. You only have to do this once &mdash; it is remembered next time.
+    </p>
+  </section>
+
   <!-- ---------------- progress ---------------- -->
   <section class="card" id="progress" hidden>
     <div class="status-head">

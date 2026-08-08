@@ -157,8 +157,28 @@ suffix is marketplace-specific (`at-main` on .com, `at-acbin` on .in), so match
 on prefix. An earlier version called `page.goto()` to check the nav greeting,
 which navigated away from the sign-in form while the user was typing into it.
 
-Waiting for sign-in **polls** (`_wait_until`); it must never block on `input()`,
-which raises `EOFError` when driven by automation or the web UI.
+Waiting for sign-in **polls** (`wait_for_signin` / `_wait_until`); it must never
+block on `input()`, which raises `EOFError` when driven by automation or the
+web UI.
+
+**Sign-in is a gate, not a message.** Three rules, each of which was violated
+by an earlier version and produced a run that looked fine and was worthless:
+
+1. **Resolve sign-in BEFORE anything else.** `run()` checks it before
+   `_seed_from_product_page()`. The other order tells the user to sign in while
+   the browser is showing them a product page.
+2. **Actually block.** The web UI's batch worker calls `wait_for_signin()` and
+   will not start scraping until it returns True. Emitting a "please sign in"
+   message and then carrying on regardless is the bug this replaced.
+3. **Never scrape signed-out.** If the wait times out, the batch aborts with an
+   explanation. Continuing yields ~9 reviews per product and reports success.
+
+`run(plan, handle_login=False)` skips the check for callers that already
+handled it - a batch must not re-prompt for every product.
+
+`SIGNIN_TIMEOUT` is 900s. It has to cover typing a password, waiting for a
+texted OTP, and typing that in. Do not shorten it to something that feels
+reasonable for a machine.
 
 ### 3.6 ASINs are marketplace-specific
 

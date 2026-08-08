@@ -152,6 +152,31 @@ pre#log {
 }
 .dl:hover { filter: brightness(1.07); }
 
+/* sign-in gate */
+.signin-card { border-color: var(--accent); border-width: 2px; }
+.signin-head { display: flex; align-items: center; gap: 11px; margin-bottom: 4px; }
+.signin-head h2 { margin: 0; }
+.signin-lead { color: var(--muted); margin: 0 0 16px; }
+
+.spinner {
+  width: 19px; height: 19px; flex: none; border-radius: 50%;
+  border: 2.5px solid var(--line); border-top-color: var(--accent);
+  animation: spin .85s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg) } }
+
+.steps { margin: 0 0 16px; padding-left: 22px; }
+.steps li { margin-bottom: 7px; }
+
+.signin-auto {
+  background: rgba(217,119,6,.10); border: 1px solid rgba(217,119,6,.3);
+  border-radius: 9px; padding: 11px 13px; margin: 0 0 16px; font-size: 14.5px;
+}
+
+.signin-foot { display: flex; align-items: center; justify-content: space-between;
+               gap: 12px; margin-bottom: 12px; }
+.waiting-for { font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
 /* batch input */
 textarea {
   width: 100%; padding: 11px 13px; border: 1px solid var(--line); border-radius: 9px;

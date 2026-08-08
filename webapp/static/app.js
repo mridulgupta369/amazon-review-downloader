@@ -161,9 +161,41 @@ $('again').addEventListener('click', () => {
 
 /* ---------- live progress ---------- */
 
+/* ---------- sign-in gate ---------- */
+
+const signin = $('signin');
+let signinSince = 0;
+let signinTimer = null;
+
+function showSignin() {
+  signinSince = Date.now();
+  signin.hidden = false;
+  progress.hidden = true;
+  clearInterval(signinTimer);
+  signinTimer = setInterval(() => {
+    const s = Math.floor((Date.now() - signinSince) / 1000);
+    $('signin-timer').textContent = `waiting ${mmss(s)} — take your time`;
+  }, 1000);
+}
+
+function hideSignin() {
+  clearInterval(signinTimer);
+  signinTimer = null;
+  signin.hidden = true;
+  progress.hidden = false;
+}
+
+$('signin-cancel').addEventListener('click', () => {
+  $('signin-cancel').disabled = true;
+  $('signin-cancel').textContent = 'Cancelling…';
+  fetch('/api/stop', { method: 'POST' });
+});
+
 const STAGE_TEXT = {
   starting: 'Getting ready…',
   signin: 'Waiting for you to sign in',
+  signin_waiting: 'Waiting for you to sign in',
+  signin_done: 'Signed in',
   scraping: 'Downloading reviews',
   product_start: 'Downloading reviews',
   product_done: 'Downloading reviews',
@@ -199,6 +231,14 @@ const es = new EventSource('/api/events');
 es.onmessage = (ev) => {
   let d;
   try { d = JSON.parse(ev.data); } catch { return; }
+
+  // The sign-in gate takes over the whole screen: nothing is downloading, and
+  // showing a stalled progress bar behind it just looks broken.
+  if (d.stage === 'signin') showSignin();
+  if (d.stage === 'signin_done' || d.stage === 'product_start') {
+    if (!signin.hidden) hideSignin();
+  }
+  if (d.stage === 'error' && !signin.hidden) hideSignin();
 
   if (d.stage && STAGE_TEXT[d.stage]) $('stage').textContent = STAGE_TEXT[d.stage];
   if (d.message) {

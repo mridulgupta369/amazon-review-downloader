@@ -56,6 +56,10 @@ def app_dir() -> Path:
 
 OUTPUT_DIR = app_dir() / "output"
 
+#: How long to wait for the user to finish signing in. Entering a password,
+#: waiting for a texted one-time code and typing it takes minutes, not seconds.
+SIGNIN_TIMEOUT = 900
+
 app = Flask(__name__, static_folder=str(resource_dir() / "static"))
 
 
@@ -82,6 +86,7 @@ class Job:
     total_reviews_all: int = 0       # running total across the batch
     segment_index: int = 0
     segment_total: int = 0
+    awaiting_signin: bool = False
     results: list[dict] = field(default_factory=list)     # one entry per product
     files: list[str] = field(default_factory=list)        # combined files
     error: str = ""
@@ -102,6 +107,15 @@ class Job:
 
 
 JOB = Job()
+
+
+def _friendly_duration(seconds: float) -> str:
+    """'15 minutes' / '90 seconds' - never '0 minutes'."""
+    seconds = int(seconds)
+    if seconds < 90:
+        return f"{seconds} second{'s' if seconds != 1 else ''}"
+    minutes = round(seconds / 60)
+    return f"{minutes} minute{'s' if minutes != 1 else ''}"
 
 
 def _product_percent(job: Job) -> float:
@@ -184,15 +198,38 @@ def _run_batch(products: list[dict], stars: list[int], coverage: str, formats: l
             should_stop=job.stop_flag.is_set,
             channel="auto",
         ) as scraper:
+            # --- sign-in gate -------------------------------------------
+            # Nothing is scraped until this passes. Amazon shows a signed-out
+            # client about nine reviews, so continuing without it would
+            # produce a run that looks successful and is worthless.
             if not scraper.signed_in():
+                job.awaiting_signin = True
+                scraper.open_signin_page()
                 job.emit(
                     stage="signin",
                     message=(
-                        "Waiting for you to sign in to Amazon in the browser window "
-                        "that just opened. The download starts by itself once you are "
-                        "through - you only need to do this once, for the whole batch."
+                        "Please sign in to Amazon in the Chrome window that just "
+                        "opened - including any one-time code Amazon texts you. "
+                        "The download starts by itself the moment you are through."
                     ),
                 )
+                signed_in = scraper.wait_for_signin(timeout_s=SIGNIN_TIMEOUT)
+                job.awaiting_signin = False
+
+                if not signed_in:
+                    reason = (
+                        "Stopped before signing in."
+                        if job.stop_flag.is_set()
+                        else (
+                            f"No sign-in after {_friendly_duration(SIGNIN_TIMEOUT)}, so "
+                            "nothing was downloaded. Amazon only shows a handful of "
+                            "reviews to signed-out visitors, so there was no point "
+                            "continuing. Start again when you are ready to sign in."
+                        )
+                    )
+                    job.error = reason
+                    job.emit(stage="error", message=reason)
+                    return
 
             for index, product in enumerate(products, start=1):
                 if job.stop_flag.is_set():
@@ -217,7 +254,7 @@ def _run_batch(products: list[dict], stars: list[int], coverage: str, formats: l
 
                 error = ""
                 try:
-                    scraper.run(plan)
+                    scraper.run(plan, handle_login=False)
                 except BlockedError as exc:
                     error = {
                         "notfound": (
@@ -287,6 +324,7 @@ def _run_batch(products: list[dict], stars: list[int], coverage: str, formats: l
         job.emit(stage="error", message=job.error)
     finally:
         job.running = False
+        job.awaiting_signin = False
         job.stop_flag.clear()
         job.emit(stage="idle")
 
@@ -392,6 +430,20 @@ def _start_batch(products, stars, coverage, formats, auto_detect: bool):
     _run_batch(products, stars, coverage, formats)
 
 
+@app.get("/api/signin-check")
+def signin_check():
+    """Let the page ask 'am I signed in yet?' on demand.
+
+    The worker already polls every couple of seconds, so this exists purely so
+    the button gives an immediate, honest answer instead of the user wondering
+    whether their click did anything.
+    """
+    return jsonify({
+        "awaiting": JOB.awaiting_signin,
+        "running": JOB.running,
+    })
+
+
 @app.post("/api/stop")
 def stop():
     JOB.stop_flag.set()
@@ -402,6 +454,7 @@ def stop():
 def status():
     return jsonify({
         "running": JOB.running,
+        "awaiting_signin": JOB.awaiting_signin,
         "asin": JOB.asin,
         "domain": JOB.domain,
         "product_index": JOB.product_index,
