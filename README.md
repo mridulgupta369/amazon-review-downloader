@@ -6,17 +6,29 @@ Download **all** the reviews for an Amazon product — not just the first page �
 
 ---
 
-## Get started
+## Get started — Windows (easiest)
 
-1. **[Download this project](../../archive/refs/heads/main.zip)** and unzip it anywhere.
-2. **Double-click `run.bat`** (Windows) — or `./run.sh` on macOS/Linux.
+1. **[Download AmazonReviewDownloader.exe](../../releases/latest)** from the Releases page.
+2. **Double-click it.**
 3. Your browser opens the app. Paste an ASIN, pick your options, click **Start**.
 
-First launch takes a few minutes while it sets itself up. After that it starts in seconds.
+Nothing to install — Python and everything else is inside the file. You don't need admin rights.
 
-> **You need Python 3.10+.** If `run.bat` says it's missing, install it from
-> [python.org](https://www.python.org/downloads/) and **tick "Add Python to PATH"** during setup.
-> You also need Google Chrome or Microsoft Edge — whichever you already have is fine.
+> Windows will show a blue **"Windows protected your PC"** box the first time. Click **More info** → **Run anyway**. This appears for any downloaded program that hasn't been code-signed; signing requires a paid certificate.
+
+The first launch takes 10–30 seconds while it unpacks itself. Later launches are quicker.
+
+## Get started — from source (Mac, Linux, or if you prefer)
+
+1. **[Download the project ZIP](../../archive/refs/heads/main.zip)** and **extract it** (don't run it from inside the ZIP).
+2. **Double-click `run.bat`** (Windows) — or `./run.sh` on macOS/Linux.
+3. Your browser opens the app.
+
+First launch spends a few minutes installing dependencies automatically. After that it starts in seconds.
+
+> **This route needs Python 3.10+.** If it says Python is missing, the easiest fix on Windows is the **Microsoft Store** (search "Python 3.12") — that needs no admin rights. Otherwise use [python.org](https://www.python.org/downloads/) and **tick "Add Python to PATH"**.
+
+**Either way you need Google Chrome or Microsoft Edge installed** — the app drives the one you already have. On Windows, Edge is there by default.
 
 ### Signing in
 

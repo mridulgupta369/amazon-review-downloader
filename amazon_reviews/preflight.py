@@ -169,8 +169,15 @@ def check_writable(out_dir: Path) -> Check:
 
 
 def check_not_in_temp() -> Check:
-    """Running straight out of a double-clicked ZIP puts us under Temp."""
-    here = Path(__file__).resolve()
+    """Running straight out of a double-clicked ZIP puts us under Temp.
+
+    A one-file executable legitimately unpacks itself into Temp, so when
+    frozen we must judge by where the .exe sits, not where the code ran from.
+    """
+    if getattr(sys, "frozen", False):
+        here = Path(sys.executable).resolve()
+    else:
+        here = Path(__file__).resolve()
     parts = {p.lower() for p in here.parts}
     suspicious = bool({"temp", "tmp"} & parts) or "appdata\\local\\temp" in str(here).lower()
     return Check(

@@ -27,9 +27,35 @@ from amazon_reviews.segments import STAR_TO_INT, build_plan, normalise_stars
 from amazon_reviews.store import ReviewStore
 
 BASE_DIR = Path(__file__).resolve().parent
-OUTPUT_DIR = BASE_DIR.parent / "output"
 
-app = Flask(__name__, static_folder=str(BASE_DIR / "static"))
+
+def _bundled() -> bool:
+    """True when running from a PyInstaller-built executable."""
+    return getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS")
+
+
+def resource_dir() -> Path:
+    """Where the HTML/CSS/JS live.
+
+    In a one-file build these are unpacked to a temporary folder that is
+    deleted on exit, so they must be read from there - not from next to
+    the executable.
+    """
+    return Path(sys._MEIPASS) / "webapp" if _bundled() else BASE_DIR
+
+
+def app_dir() -> Path:
+    """Where the user's files belong: beside the .exe, not inside the bundle.
+
+    Writing results into the temp unpack folder would silently delete every
+    download when the app closes.
+    """
+    return Path(sys.executable).resolve().parent if _bundled() else BASE_DIR.parent
+
+
+OUTPUT_DIR = app_dir() / "output"
+
+app = Flask(__name__, static_folder=str(resource_dir() / "static"))
 
 
 # --------------------------------------------------------------------------
@@ -177,7 +203,7 @@ def _run_scrape(asin: str, domain: str, stars: list[int], coverage: str, formats
 
 @app.get("/")
 def index():
-    return send_from_directory(BASE_DIR / "templates", "index.html")
+    return send_from_directory(resource_dir() / "templates", "index.html")
 
 
 @app.get("/api/detect")

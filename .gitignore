@@ -23,6 +23,12 @@ output/
 .DS_Store
 Thumbs.db
 
+# PyInstaller build output. The .exe is shipped as a GitHub Release
+# asset, not committed - binaries do not belong in git history.
+build/
+dist/
+*.spec
+
 # Local test artifacts
 runbat_test.log
 runbat_err.log
