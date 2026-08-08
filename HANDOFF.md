@@ -383,7 +383,40 @@ layout makes the endpoint usable:
 
 ---
 
-## 9. Conventions
+## 9. Batch downloads (multiple products)
+
+`webapp/server.py` runs a batch as one `Job` holding a list of products.
+
+**Sequential, never parallel.** Concurrent requests from one IP is the fastest
+way to get blocked, and the whole pacing design assumes one request at a time.
+
+**One browser for the whole batch.** `BrowserScraper.retarget(asin, domain,
+store)` points an open session at the next product. Constructing a new scraper
+per product would relaunch Chrome (seconds each) and re-run the sign-in check
+every time. The `with` block wraps the entire loop.
+
+**Per-product isolation.** Each product gets its own `ReviewStore`, so totals,
+`capped_segments` and coverage stay meaningful per product. Every product is
+wrapped in its own try/except: one failure must never cost the rest of a batch
+that may already have run for an hour.
+
+**`export_combined()` in store.py keys on `(asin, review_id)`, not `review_id`.**
+This matters: Amazon shows the same review under every variant ASIN, so keying
+on review id alone silently drops rows and credits them to whichever product
+was scraped first. `ReviewStore(cross_product=True)` switches the key; ordinary
+per-product stores keep deduping on review id alone, which is correct there.
+
+**Failure honesty.** `crawl_segment` re-raises `notfound` as well as `login`,
+so a missing product surfaces as a failure instead of finishing "successfully"
+with zero reviews. A product yielding zero reviews with no error is also
+reported as a problem, and no empty CSV/XLSX is written for it.
+
+Progress has two levels: `_product_percent()` for the current product and
+`_percent()` for the batch (completed products plus the current one's share).
+
+---
+
+## 10. Conventions
 
 - Comments explain **why**, especially where the code looks odd because Amazon
   is odd. Do not "clean up" a workaround without checking this file first.

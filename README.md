@@ -44,7 +44,9 @@ This isn't optional: Amazon shows signed-out visitors about 9 reviews and then a
 
 **Finds the right marketplace.** An ASIN only works on the Amazon site it belongs to (`B08H2Y91P1` is on amazon.in and doesn't exist on amazon.com). Click **Find marketplace** and it checks for you.
 
-**Lets you pick which reviews.** All of them, or just 5-star, or just the critical ones — any combination.
+**Does many products in one go.** Paste a list of ASINs (or product links), one per line, and it works through them in order. You sign in once for the whole batch. You get a file per product *plus* one combined file with everything in it, so you can compare products in a single sheet.
+
+**Lets you pick which reviews.** All of them, or just 5-star, or just the critical ones — any combination. Applies to every product in the batch.
 
 **Shows you exactly what's happening.** Live count, percentage complete, which filter it's working through, time elapsed and estimated time left.
 

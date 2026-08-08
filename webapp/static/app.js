@@ -28,15 +28,26 @@ function log(line) {
   el.scrollTop = el.scrollHeight;
 }
 
-/* An ASIN is the 10-char code after /dp/ or /product-reviews/. Accept a
-   pasted URL so the user never has to dig it out by hand. */
-function extractAsin(raw) {
-  const v = (raw || '').trim();
-  const m = v.match(/\/(?:dp|gp\/product|product-reviews)\/([A-Z0-9]{10})/i);
-  if (m) return m[1].toUpperCase();
-  const bare = v.toUpperCase();
-  return /^[A-Z0-9]{10}$/.test(bare) ? bare : '';
+/* Pull ASINs out of whatever was pasted: one per line, comma separated, bare
+   codes or full product links. Mirrors parse_asins() on the server. */
+function extractAsins(raw) {
+  const out = [];
+  for (const chunk of (raw || '').trim().split(/[\s,;]+/)) {
+    if (!chunk) continue;
+    const m = chunk.match(/\/(?:dp|gp\/product|product-reviews)\/([A-Z0-9]{10})/i);
+    const candidate = (m ? m[1] : chunk).toUpperCase();
+    if (/^[A-Z0-9]{10}$/.test(candidate) && !out.includes(candidate)) out.push(candidate);
+  }
+  return out;
 }
+
+function refreshCount() {
+  const n = extractAsins($('asins').value).length;
+  $('asin-count').textContent =
+    n === 0 ? 'no products yet' : n === 1 ? '1 product' : `${n} products`;
+}
+
+$('asins').addEventListener('input', refreshCount);
 
 function selectedStars() {
   return [...document.querySelectorAll('#stars input:checked')].map((c) => +c.value);
@@ -56,19 +67,19 @@ document.querySelectorAll('[data-pick]').forEach((btn) => {
 
 /* ---------- marketplace detection ---------- */
 
-$('detect').addEventListener('click', async () => {
-  const asin = extractAsin($('asin').value);
+/* When exactly one product is listed we can set the marketplace immediately,
+   which is the common case. Mixed lists use the auto-detect checkbox instead,
+   because probing every product here would block the form for too long. */
+$('asins').addEventListener('blur', async () => {
+  const asins = extractAsins($('asins').value);
   const note = $('detect-note');
-  if (!asin) { showError('Enter a 10-character ASIN or a product link first.'); return; }
-  $('form-error').hidden = true;
+  if (asins.length !== 1 || $('auto-detect').checked) { note.hidden = true; return; }
 
   note.hidden = false;
   note.className = 'note';
-  note.textContent = 'Checking the marketplaces…';
-  $('detect').disabled = true;
-
+  note.textContent = 'Checking which marketplace this product is on…';
   try {
-    const r = await fetch('/api/detect?asin=' + encodeURIComponent(asin));
+    const r = await fetch('/api/detect?asin=' + encodeURIComponent(asins[0]));
     const d = await r.json();
     if (d.ok) {
       $('domain').value = d.domain;
@@ -79,30 +90,32 @@ $('detect').addEventListener('click', async () => {
       note.textContent = d.error;
     }
   } catch {
-    note.className = 'note warn';
-    note.textContent = 'Could not reach Amazon to check. Pick the marketplace yourself.';
-  } finally {
-    $('detect').disabled = false;
+    note.hidden = true;
   }
 });
 
 /* ---------- start / stop ---------- */
 
 $('start').addEventListener('click', async () => {
-  const asin = extractAsin($('asin').value);
-  if (!asin) { showError('That is not a valid ASIN. It is 10 characters, e.g. B08H2Y91P1.'); return; }
+  const asins = extractAsins($('asins').value);
+  if (!asins.length) {
+    showError('No products found. An ASIN is 10 characters, e.g. B08H2Y91P1 — one per line.');
+    return;
+  }
 
   const stars = selectedStars();
   if (!stars.length) { showError('Pick at least one star rating to download.'); return; }
   $('form-error').hidden = true;
 
   const body = {
-    asin,
+    asins: asins.join('\n'),
     domain: $('domain').value,
+    auto_detect: $('auto-detect').checked,
     stars,
     coverage: $('coverage').value,
     formats: ['csv', 'json', 'xlsx'],
   };
+  buildQueue(asins);
 
   $('start').disabled = true;
   $('start').textContent = 'Starting…';
@@ -152,10 +165,34 @@ const STAGE_TEXT = {
   starting: 'Getting ready…',
   signin: 'Waiting for you to sign in',
   scraping: 'Downloading reviews',
+  product_start: 'Downloading reviews',
+  product_done: 'Downloading reviews',
   exporting: 'Saving your files',
   done: 'Finished',
   error: 'Something went wrong',
 };
+
+/* The queue list gives the batch a visible shape: what is done, what is
+   running, and what is still waiting. */
+function buildQueue(asins) {
+  $('queue').innerHTML = asins
+    .map((a, i) => `<li class="q-item" data-asin="${a}">
+        <span class="q-mark" id="qm-${i}">•</span>
+        <span class="q-asin">${a}</span>
+        <span class="q-note" id="qn-${i}"></span>
+      </li>`)
+    .join('');
+}
+
+function markQueue(index, state, note) {
+  const mark = $(`qm-${index}`), noteEl = $(`qn-${index}`);
+  if (!mark) return;
+  const li = mark.closest('.q-item');
+  li.classList.remove('running', 'done', 'failed');
+  li.classList.add(state);
+  mark.textContent = state === 'done' ? '✓' : state === 'failed' ? '!' : '›';
+  if (note !== undefined) noteEl.textContent = note;
+}
 
 const es = new EventSource('/api/events');
 
@@ -169,6 +206,35 @@ es.onmessage = (ev) => {
     else { $('message').textContent = d.message; log(d.message); }
   }
 
+  /* A new product resets the per-product counters; the batch total keeps
+     climbing so the headline number never appears to go backwards. */
+  if (d.stage === 'product_start') {
+    peakReviews = 0;
+    $('s-reviews').textContent = '0';
+    $('s-total').textContent = '—';
+    markQueue(d.product_index - 1, 'running', 'downloading…');
+    $('product-bar-label').hidden = false;
+    $('product-bar-wrap').hidden = false;
+    $('product-name').textContent = `${d.asin} (${d.domain})`;
+  }
+
+  if (d.stage === 'product_done') {
+    const r = d.result || {};
+    markQueue(
+      d.product_index - 1,
+      r.ok ? 'done' : 'failed',
+      r.ok ? `${(r.reviews || 0).toLocaleString()} reviews` : 'problem — see log',
+    );
+  }
+
+  if (d.product_index && d.product_count) {
+    $('batch-count').textContent = `product ${d.product_index} of ${d.product_count}`;
+  }
+  if (typeof d.total_reviews_all === 'number') {
+    const shown = d.total_reviews_all + (d.stage === 'product_done' ? 0 : peakReviews);
+    $('s-all').textContent = shown.toLocaleString();
+  }
+
   if (typeof d.reviews === 'number') {
     peakReviews = Math.max(peakReviews, d.reviews);
     $('s-reviews').textContent = peakReviews.toLocaleString();
@@ -179,10 +245,11 @@ es.onmessage = (ev) => {
     $('bar').style.width = Math.max(2, d.percent) + '%';
     $('s-pct').textContent = d.percent + '%';
   }
-
-  if (d.segment_index && d.segment_total) {
-    $('s-seg').textContent = `${d.segment_index}/${d.segment_total}`;
+  if (typeof d.product_percent === 'number') {
+    $('product-bar').style.width = Math.max(2, d.product_percent) + '%';
+    $('product-pct').textContent = d.product_percent + '%';
   }
+
   if (d.segment_label) {
     $('current').hidden = false;
     $('current-label').textContent = 'Now: ' + d.segment_label;
@@ -209,45 +276,80 @@ es.onerror = () => { $('stage').textContent = 'Connection lost — is the app st
 
 /* ---------- results ---------- */
 
+function dlLinks(files) {
+  return (files || [])
+    .map((f) => {
+      const kind = f.split('.').pop().toUpperCase();
+      return `<a class="dl" href="/api/download/${encodeURIComponent(f)}">${kind}</a>`;
+    })
+    .join(' ');
+}
+
 function finish(d) {
   $('current').hidden = true;
   $('bar').style.width = '100%';
+  $('product-bar').style.width = '100%';
   $('s-eta').textContent = '—';
 
-  const s = d.summary || {};
+  const rows = d.results || [];
+  const ok = rows.filter((r) => r.ok);
+  const totalReviews = rows.reduce((n, r) => n + (r.reviews || 0), 0);
+  const ratings = ok
+    .map((r) => r.summary && r.summary.average_rating)
+    .filter((x) => typeof x === 'number');
+
   const cells = [
-    ['reviews saved', (s.reviews_downloaded || 0).toLocaleString()],
-    ['average rating', s.average_rating ?? '—'],
-    ['verified', (s.verified_purchases || 0).toLocaleString()],
-    ['with photos', (s.with_images || 0).toLocaleString()],
+    ['reviews saved', totalReviews.toLocaleString()],
+    ['products done', `${ok.length}/${rows.length}`],
   ];
-  if (s.reviews_reported_by_amazon) {
-    cells.push(['of Amazon’s total', s.reviews_reported_by_amazon.toLocaleString()]);
-    cells.push(['coverage', (s.coverage_pct ?? 0) + '%']);
+  if (ratings.length) {
+    const avg = ratings.reduce((a, b) => a + b, 0) / ratings.length;
+    cells.push(['average rating', avg.toFixed(2)]);
   }
+  cells.push([
+    'verified',
+    ok.reduce((n, r) => n + ((r.summary && r.summary.verified_purchases) || 0), 0).toLocaleString(),
+  ]);
   $('result-summary').innerHTML = cells
     .map(([lbl, num]) => `<div class="stat"><span class="num">${num}</span><span class="lbl">${lbl}</span></div>`)
     .join('');
 
-  $('downloads').innerHTML = (d.files || [])
-    .map((f) => {
-      const kind = f.split('.').pop().toUpperCase();
-      return `<a class="dl" href="/api/download/${encodeURIComponent(f)}">Download ${kind}</a>`;
+  // Combined file only exists when more than one product returned rows.
+  const hasCombined = (d.files || []).length > 0;
+  $('combined-head').hidden = !hasCombined;
+  $('combined-downloads').innerHTML = hasCombined ? dlLinks(d.files) : '';
+
+  $('results-rows').innerHTML = rows
+    .map((r) => {
+      const status = r.ok
+        ? `${(r.reviews || 0).toLocaleString()} reviews`
+        : `<span class="bad">problem</span>`;
+      const cov = r.summary && r.summary.coverage_pct
+        ? `<span class="muted">${r.summary.coverage_pct}% of Amazon’s total</span>`
+        : '';
+      return `<tr>
+          <td class="mono">${r.asin}</td>
+          <td>${status} ${cov}</td>
+          <td class="right">${dlLinks(r.files)}</td>
+        </tr>`;
     })
     .join('');
 
   // Be honest when Amazon truncated a pool rather than implying completeness.
-  const capped = s.capped_segments || [];
+  const capped = new Set();
+  rows.forEach((r) => ((r.summary && r.summary.capped_segments) || []).forEach((c) => {
+    const star = c.split('/')[0];
+    if (star.endsWith('_star')) capped.add(star.replace('_star', '')
+      .replace('five', '5').replace('four', '4')
+      .replace('three', '3').replace('two', '2').replace('one', '1'));
+  }));
   const note = $('cap-note');
-  if (capped.length) {
-    const stars = [...new Set(capped.map((c) => c.split('/')[0]).filter((x) => x.endsWith('_star')))]
-      .map((x) => x.replace('_star', '').replace('five', '5').replace('four', '4')
-        .replace('three', '3').replace('two', '2').replace('one', '1'));
+  if (capped.size) {
     note.hidden = false;
     note.textContent =
-      'Note: Amazon limits how deep any single filter can go, and it cut off '
-      + (stars.length ? `the ${stars.join(', ')} star ` : 'some ')
-      + 'reviews. Those counts are a floor, not the full total — everything else is complete.';
+      `Note: Amazon limits how deep any single filter can go, and it cut off the `
+      + `${[...capped].sort().reverse().join(', ')} star reviews on at least one product. `
+      + `Those counts are a floor, not the full total — everything else is complete.`;
   } else {
     note.hidden = true;
   }

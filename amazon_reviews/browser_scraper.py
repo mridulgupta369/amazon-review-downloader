@@ -162,6 +162,18 @@ class BrowserScraper:
             pass
         return False
 
+    # -- batch support ----------------------------------------------------
+
+    def retarget(self, asin: str, domain: str, store: ReviewStore) -> None:
+        """Point this scraper at a different product, keeping the browser open.
+
+        Launching Chrome costs seconds and re-runs the sign-in check, so a
+        batch of products reuses one session rather than one per product.
+        """
+        self.asin = asin
+        self.domain = domain
+        self.store = store
+
     # -- helpers ----------------------------------------------------------
 
     def _pause(self) -> None:
@@ -318,7 +330,10 @@ class BrowserScraper:
         try:
             parsed = self._fetch_page(segment, 1)
         except BlockedError as exc:
-            if exc.kind == "login":
+            # login and notfound are unrecoverable for this product; retrying
+            # other segments just burns time and, for a missing product, would
+            # otherwise finish "successfully" with zero reviews.
+            if exc.kind in ("login", "notfound"):
                 raise
             log.warning("segment %s blocked (%s)", segment.label, exc.kind)
             return 0
@@ -499,6 +514,8 @@ class BrowserScraper:
                         "  Re-run with --headful and sign in once to get the full set."
                     )
                     break
+                # notfound and anything else bubbles up so the caller can mark
+                # this product as failed rather than silently "finished".
                 raise
 
             self.store.completed_segments.add(segment.label)

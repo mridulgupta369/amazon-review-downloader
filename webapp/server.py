@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import sys
 import threading
 import time
@@ -24,7 +25,7 @@ from amazon_reviews.browser_scraper import BrowserScraper
 from amazon_reviews.cli import find_marketplace
 from amazon_reviews.models import BlockedError
 from amazon_reviews.segments import STAR_TO_INT, build_plan, normalise_stars
-from amazon_reviews.store import ReviewStore
+from amazon_reviews.store import ReviewStore, export_combined
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -64,8 +65,11 @@ app = Flask(__name__, static_folder=str(resource_dir() / "static"))
 
 @dataclass
 class Job:
-    """The single in-flight scrape. One at a time keeps Amazon calm."""
+    """The in-flight batch. Products run one after another, never in parallel:
+    concurrent scraping from one IP is the fastest way to get blocked."""
 
+    products: list[dict] = field(default_factory=list)   # [{asin, domain}]
+    product_index: int = 0                               # 1-based, 0 = not started
     asin: str = ""
     domain: str = ""
     thread: threading.Thread | None = None
@@ -73,31 +77,38 @@ class Job:
     stop_flag: threading.Event = field(default_factory=threading.Event)
     running: bool = False
     started_at: float = 0.0
-    reviews: int = 0
-    reviews_total: int | None = None
+    reviews: int = 0                 # current product
+    reviews_total: int | None = None  # current product, per Amazon
+    total_reviews_all: int = 0       # running total across the batch
     segment_index: int = 0
     segment_total: int = 0
-    files: list[str] = field(default_factory=list)
-    summary: dict = field(default_factory=dict)
+    results: list[dict] = field(default_factory=list)     # one entry per product
+    files: list[str] = field(default_factory=list)        # combined files
     error: str = ""
+
+    @property
+    def product_count(self) -> int:
+        return len(self.products)
 
     def emit(self, **payload) -> None:
         """Queue an event for the browser."""
         payload.setdefault("t", time.time())
         if self.started_at:
             payload["elapsed"] = int(time.time() - self.started_at)
+        payload.setdefault("product_index", self.product_index)
+        payload.setdefault("product_count", self.product_count)
+        payload.setdefault("total_reviews_all", self.total_reviews_all)
         self.events.put(payload)
 
 
 JOB = Job()
 
 
-def _percent(job: Job) -> float:
-    """Best available completion estimate.
+def _product_percent(job: Job) -> float:
+    """How far through the CURRENT product we are.
 
-    Reviews-collected against Amazon's own review count is by far the most
-    meaningful measure, so prefer it. Segment position is the fallback for the
-    stretch before that total is known.
+    Reviews-collected against Amazon's own count is the most meaningful
+    measure; segment position covers the stretch before that total is known.
     """
     if job.reviews_total:
         return min(100.0, round(100.0 * job.reviews / job.reviews_total, 1))
@@ -106,50 +117,66 @@ def _percent(job: Job) -> float:
     return 0.0
 
 
+def _percent(job: Job) -> float:
+    """Overall batch progress: finished products plus the current one's share."""
+    if not job.product_count:
+        return 0.0
+    done = max(0, job.product_index - 1)
+    share = _product_percent(job) / 100.0
+    return min(100.0, round(100.0 * (done + share) / job.product_count, 1))
+
+
 # --------------------------------------------------------------------------
 # Worker
 # --------------------------------------------------------------------------
 
-def _run_scrape(asin: str, domain: str, stars: list[int], coverage: str, formats: list[str]):
+def _run_batch(products: list[dict], stars: list[int], coverage: str, formats: list[str]):
+    """Scrape each product in turn, reusing one browser for the whole batch."""
     job = JOB
     job.started_at = time.time()
     job.running = True
     job.error = ""
     job.files = []
-    job.summary = {}
-    job.reviews = 0
-    job.reviews_total = None
+    job.results = []
+    job.total_reviews_all = 0
+
+    star_keys = normalise_stars(stars) if stars else None
+    star_ints = {STAR_TO_INT[k] for k in star_keys} if stars else None
+    plan = build_plan(coverage, stars=star_keys)
+
+    stores: list[ReviewStore] = []
+    scraper = None
+
+    def on_text(msg: str):
+        job.emit(stage="log", message=msg.rstrip())
+
+    def on_event(**kw):
+        if "reviews" in kw:
+            job.reviews = kw["reviews"]
+        if kw.get("reviews_total"):
+            job.reviews_total = kw["reviews_total"]
+        if "segment_index" in kw:
+            job.segment_index = kw["segment_index"]
+        kw["percent"] = _percent(job)
+        kw["product_percent"] = _product_percent(job)
+        job.emit(**kw)
 
     try:
-        star_keys = normalise_stars(stars) if stars else None
-        star_ints = {STAR_TO_INT[k] for k in star_keys} if stars else None
-
-        store = ReviewStore(asin, OUTPUT_DIR, star_filter=star_ints)
-        plan = build_plan(coverage, stars=star_keys)
-        job.segment_total = len(plan)
-
         job.emit(
             stage="starting",
-            message=f"Planned {len(plan)} filter combinations for {asin} on {domain}.",
+            message=(
+                f"{len(products)} product(s) queued, "
+                f"{len(plan)} filter combinations each."
+            ),
             segment_total=len(plan),
         )
 
-        def on_event(**kw):
-            if "reviews" in kw:
-                job.reviews = kw["reviews"]
-            if kw.get("reviews_total"):
-                job.reviews_total = kw["reviews_total"]
-            if "segment_index" in kw:
-                job.segment_index = kw["segment_index"]
-            kw["percent"] = _percent(job)
-            job.emit(**kw)
-
-        def on_text(msg: str):
-            # Surface the scraper's own narration as log lines.
-            job.emit(stage="log", message=msg.rstrip())
-
+        # One browser for the whole batch: relaunching per product costs
+        # seconds each and would re-run the sign-in check every time.
+        first = products[0]
         with BrowserScraper(
-            asin, domain, store,
+            first["asin"], first["domain"],
+            ReviewStore(first["asin"], OUTPUT_DIR, star_filter=star_ints),
             profile_dir=OUTPUT_DIR / ".browser-profile",
             headless=False,          # must be visible: Amazon needs a sign-in
             progress=on_text,
@@ -163,25 +190,92 @@ def _run_scrape(asin: str, domain: str, stars: list[int], coverage: str, formats
                     message=(
                         "Waiting for you to sign in to Amazon in the browser window "
                         "that just opened. The download starts by itself once you are "
-                        "through - you only need to do this once."
+                        "through - you only need to do this once, for the whole batch."
                     ),
                 )
-            scraper.run(plan)
 
-        job.reviews = len(store)
-        job.reviews_total = store.total_reviews_reported
-        job.emit(stage="exporting", message="Writing your files...", percent=_percent(job))
+            for index, product in enumerate(products, start=1):
+                if job.stop_flag.is_set():
+                    job.emit(stage="log", message="Stopped - keeping what was found.")
+                    break
 
-        written = store.export(formats)
-        job.files = [p.name for p in written]
-        job.summary = store.summary()
-        store.clear_checkpoint()
+                asin, domain = product["asin"], product["domain"]
+                job.product_index = index
+                job.asin, job.domain = asin, domain
+                job.reviews, job.reviews_total = 0, None
+                job.segment_index, job.segment_total = 0, len(plan)
+
+                store = ReviewStore(asin, OUTPUT_DIR, star_filter=star_ints)
+                stores.append(store)
+                scraper.retarget(asin, domain, store)
+
+                job.emit(
+                    stage="product_start",
+                    message=f"[{index} of {len(products)}] {asin} on {domain}",
+                    asin=asin, domain=domain,
+                )
+
+                error = ""
+                try:
+                    scraper.run(plan)
+                except BlockedError as exc:
+                    error = {
+                        "notfound": (
+                            f"No such product on {domain}. Check the ASIN, or tick "
+                            "the box to detect the marketplace automatically."
+                        ),
+                        "login": "Amazon needs you signed in to show these reviews.",
+                    }.get(exc.kind, str(exc))
+                    job.emit(stage="log", message=f"  {asin}: {error}")
+                except Exception as exc:
+                    # One bad product must never cost the rest of the batch.
+                    error = f"{type(exc).__name__}: {exc}"
+                    job.emit(stage="log", message=f"  {asin} failed: {error}")
+
+                # Zero reviews and no error still is not a success worth
+                # reporting as one - say so rather than shipping an empty file.
+                if not error and len(store) == 0:
+                    error = "No reviews found for this product."
+
+                entry = {
+                    "asin": asin, "domain": domain,
+                    "ok": bool(len(store)) and not error,
+                    "reviews": len(store), "error": error,
+                    "summary": store.summary(), "files": [],
+                }
+
+                # Writing empty CSV/XLSX files for a product that yielded
+                # nothing is just clutter the user has to sift through.
+                if len(store):
+                    entry["files"] = [p.name for p in store.export(formats)]
+                store.clear_checkpoint()
+
+                job.total_reviews_all += len(store)
+                job.results.append(entry)
+                job.emit(
+                    stage="product_done",
+                    message=f"{asin}: {len(store)} reviews saved.",
+                    result=entry,
+                    percent=_percent(job),
+                )
+
+        # Merged file across everything collected, written last so a crash
+        # mid-batch still leaves the per-product files intact.
+        if len([s for s in stores if len(s)]) > 1:
+            job.emit(stage="exporting", message="Writing the combined file...")
+            job.files = [p.name for p in export_combined(stores, OUTPUT_DIR, formats)]
+
+        total = sum(r["reviews"] for r in job.results)
+        failed = [r["asin"] for r in job.results if not r["ok"]]
+        message = f"Finished - {total} reviews across {len(job.results)} product(s)."
+        if failed:
+            message += f" {len(failed)} had problems: {', '.join(failed)}."
 
         job.emit(
             stage="done",
-            message=f"Finished - {len(store)} reviews saved.",
+            message=message,
+            results=job.results,
             files=job.files,
-            summary=job.summary,
             percent=100.0,
         )
 
@@ -218,17 +312,43 @@ def detect():
     return jsonify({"ok": False, "error": "Not found on any major Amazon marketplace."})
 
 
+ASIN_RE = re.compile(r"\b([A-Z0-9]{10})\b")
+_URL_ASIN_RE = re.compile(r"/(?:dp|gp/product|product-reviews)/([A-Z0-9]{10})", re.I)
+
+
+def parse_asins(raw: str) -> list[str]:
+    """Pull ASINs out of whatever the user pasted.
+
+    Accepts one per line, comma/space separated, bare codes or full product
+    URLs - people paste all of these, and rejecting any of them just makes the
+    tool feel broken. Order is preserved and duplicates dropped.
+    """
+    found: list[str] = []
+    for chunk in re.split(r"[\s,;]+", (raw or "").strip()):
+        if not chunk:
+            continue
+        m = _URL_ASIN_RE.search(chunk)
+        candidate = (m.group(1) if m else chunk).upper()
+        if ASIN_RE.fullmatch(candidate) and candidate not in found:
+            found.append(candidate)
+    return found
+
+
 @app.post("/api/start")
 def start():
     if JOB.running:
         return jsonify({"ok": False, "error": "A download is already running."}), 409
 
     data = request.get_json(force=True) or {}
-    asin = (data.get("asin") or "").strip().upper()
-    if len(asin) != 10:
-        return jsonify({"ok": False, "error": "Enter a valid 10-character ASIN."}), 400
+    asins = parse_asins(data.get("asins") or data.get("asin") or "")
+    if not asins:
+        return jsonify({
+            "ok": False,
+            "error": "No valid ASINs found. Paste one per line, or paste product links.",
+        }), 400
 
     domain = (data.get("domain") or "amazon.com").strip()
+    auto_detect = bool(data.get("auto_detect"))
     stars = [int(s) for s in data.get("stars", []) if str(s).isdigit()]
     coverage = data.get("coverage") or "max"
     formats = data.get("formats") or ["csv", "json", "xlsx"]
@@ -238,14 +358,38 @@ def start():
     if len(stars) == 5:
         stars = []
 
-    JOB.asin, JOB.domain = asin, domain
+    products = [{"asin": a, "domain": domain} for a in asins]
+
+    JOB.products = products
+    JOB.product_index = 0
     JOB.events = queue.Queue()
     JOB.stop_flag.clear()
     JOB.thread = threading.Thread(
-        target=_run_scrape, args=(asin, domain, stars, coverage, formats), daemon=True
+        target=_start_batch,
+        args=(products, stars, coverage, formats, auto_detect),
+        daemon=True,
     )
     JOB.thread.start()
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "count": len(products), "asins": asins})
+
+
+def _start_batch(products, stars, coverage, formats, auto_detect: bool):
+    """Resolve marketplaces first if asked, then run the batch."""
+    if auto_detect:
+        JOB.emit(stage="log", message="Looking up which marketplace each product is on...")
+        for product in products:
+            if JOB.stop_flag.is_set():
+                break
+            found = find_marketplace(product["asin"])
+            if found:
+                product["domain"] = found
+                JOB.emit(stage="log", message=f"  {product['asin']} -> {found}")
+            else:
+                JOB.emit(
+                    stage="log",
+                    message=f"  {product['asin']} not found anywhere; trying {product['domain']}",
+                )
+    _run_batch(products, stars, coverage, formats)
 
 
 @app.post("/api/stop")
@@ -259,11 +403,16 @@ def status():
     return jsonify({
         "running": JOB.running,
         "asin": JOB.asin,
+        "domain": JOB.domain,
+        "product_index": JOB.product_index,
+        "product_count": JOB.product_count,
         "reviews": JOB.reviews,
         "reviews_total": JOB.reviews_total,
+        "total_reviews_all": JOB.total_reviews_all,
         "percent": _percent(JOB),
+        "product_percent": _product_percent(JOB),
+        "results": JOB.results,
         "files": JOB.files,
-        "summary": JOB.summary,
         "error": JOB.error,
     })
 

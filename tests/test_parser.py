@@ -239,6 +239,72 @@ def test_one_bad_format_does_not_lose_the_others():
         assert {p.suffix for p in written} == {".csv", ".json"}
 
 
+# -- batch / multi-product ------------------------------------------------
+
+
+def test_parse_asins_accepts_every_paste_style():
+    from webapp.server import parse_asins
+
+    assert parse_asins("B08H2Y91P1") == ["B08H2Y91P1"]
+    assert parse_asins("B08H2Y91P1\nB07XYZ1234") == ["B08H2Y91P1", "B07XYZ1234"]
+    assert parse_asins("B08H2Y91P1, B07XYZ1234") == ["B08H2Y91P1", "B07XYZ1234"]
+    assert parse_asins(
+        "https://www.amazon.in/dp/B08H2Y91P1\nhttps://www.amazon.com/gp/product/B07XYZ1234"
+    ) == ["B08H2Y91P1", "B07XYZ1234"]
+    # duplicates collapse, order preserved
+    assert parse_asins("B08H2Y91P1\nB08H2Y91P1") == ["B08H2Y91P1"]
+    assert parse_asins("not an asin") == []
+    assert parse_asins("") == []
+
+
+def test_combined_export_keeps_one_row_per_product():
+    """Amazon shows the same review under every variant ASIN.
+
+    Keying the merged file on review id alone silently drops those rows and
+    credits them to whichever product happened to be scraped first.
+    """
+    from pathlib import Path as _P
+    import csv as _csv
+    import tempfile
+
+    from amazon_reviews.store import ReviewStore, export_combined
+
+    parsed = _parsed()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = _P(tmp)
+        a = ReviewStore("AAA1111111", out)
+        b = ReviewStore("BBB2222222", out)
+        # Deliberately the SAME reviews under two ASINs - the variant case.
+        for store in (a, b):
+            store.add_many([
+                r.__class__(**{**r.to_row(), "images": r.images, "asin": store.asin})
+                for r in parsed.reviews
+            ])
+
+        written = export_combined([a, b], out, ["csv"])
+        rows = list(_csv.DictReader(open(written[0], encoding="utf-8-sig")))
+
+        assert len(rows) == len(a) + len(b)
+        assert {r["asin"] for r in rows} == {"AAA1111111", "BBB2222222"}
+        # ...while each product's own store still dedupes internally
+        assert len(a) == len(parsed.reviews)
+
+
+def test_single_product_store_still_dedupes_by_review_id():
+    from pathlib import Path as _P
+    import tempfile
+
+    from amazon_reviews.store import ReviewStore
+
+    parsed = _parsed()
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ReviewStore("TESTDEDUPE", _P(tmp))
+        store.add_many(parsed.reviews)
+        added_again = store.add_many(parsed.reviews)
+        assert added_again == 0
+        assert len(store) == len(parsed.reviews)
+
+
 def test_keyword_phase_exists_only_at_max():
     from amazon_reviews.segments import PHASE_KEYWORD
 

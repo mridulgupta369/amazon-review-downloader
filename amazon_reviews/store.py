@@ -12,6 +12,34 @@ from .models import Review
 log = logging.getLogger("amazon_reviews.store")
 
 
+def export_combined(
+    stores: list["ReviewStore"], out_dir: Path, formats: list[str], stem: str = "all_products"
+) -> list[Path]:
+    """Write every product's reviews into one merged file.
+
+    Each row already carries its `asin`, so the merged sheet can be filtered or
+    pivoted per product. Written alongside the per-product files, never instead
+    of them - one product failing should not cost you the rest.
+    """
+    stores = [s for s in stores if len(s)]
+    if not stores:
+        return []
+
+    merged = ReviewStore(stem, out_dir, cross_product=True)
+    for store in stores:
+        merged.add_many(store.reviews)
+    # Sum the per-product totals so coverage still means something.
+    totals = [s.total_reviews_reported for s in stores if s.total_reviews_reported]
+    if totals:
+        merged.total_reviews_reported = sum(totals)
+    for store in stores:
+        merged.capped_segments |= {f"{store.asin}:{c}" for c in store.capped_segments}
+
+    written = merged.export(formats)
+    merged.clear_checkpoint()
+    return written
+
+
 class ReviewStore:
     """Collects reviews across segments, keyed by review id.
 
@@ -21,7 +49,18 @@ class ReviewStore:
     pulling its weight.
     """
 
-    def __init__(self, asin: str, out_dir: Path, star_filter: set[int] | None = None):
+    def __init__(
+        self,
+        asin: str,
+        out_dir: Path,
+        star_filter: set[int] | None = None,
+        cross_product: bool = False,
+    ):
+        # Within one product, the review id is the identity. Across products it
+        # is not: Amazon shows the same review under every variant ASIN, so a
+        # merged file must keep one row per (product, review) or it silently
+        # drops rows and attributes them to whichever product was seen first.
+        self.cross_product = cross_product
         self.asin = asin
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -44,6 +83,9 @@ class ReviewStore:
             return False
         return int(review.rating) in self.star_filter
 
+    def _key(self, review: Review):
+        return (review.asin, review.review_id) if self.cross_product else review.review_id
+
     def add_many(self, reviews: list[Review]) -> int:
         """Add reviews, returning how many were new.
 
@@ -53,8 +95,9 @@ class ReviewStore:
         """
         new = 0
         for review in reviews:
-            if review.review_id not in self._reviews and self._wanted(review):
-                self._reviews[review.review_id] = review
+            key = self._key(review)
+            if key not in self._reviews and self._wanted(review):
+                self._reviews[key] = review
                 new += 1
         return new
 
@@ -136,7 +179,7 @@ class ReviewStore:
                 images = [u for u in images.split(" | ") if u]
             row["images"] = images
             review = Review(**row)
-            self._reviews[review.review_id] = review
+            self._reviews[self._key(review)] = review
 
         self.completed_segments = set(payload.get("completed_segments", []))
         self.total_reviews_reported = payload.get("total_reviews_reported")

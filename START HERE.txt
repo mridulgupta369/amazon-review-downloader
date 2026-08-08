@@ -31,9 +31,14 @@ Your web browser opens automatically with the app.
 
   1. Paste the product's ASIN, or just paste the whole Amazon link.
      (The ASIN is the 10-character code after /dp/ in the address.)
-  2. Click "Find marketplace" if you are not sure which Amazon site
-     the product is on.
-  3. Tick which star ratings you want.
+
+     FOR SEVERAL PRODUCTS AT ONCE: paste them one per line. It will
+     work through them in order and you only sign in once.
+
+  2. Choose the marketplace. If your list mixes countries, or you are
+     not sure, tick "Work out the marketplace for each product
+     automatically".
+  3. Tick which star ratings you want. This applies to every product.
   4. Click "Start download".
 
 
@@ -54,8 +59,19 @@ STEP 5 - Get your files
 Watch the progress bar. When it finishes, click the download
 buttons for Excel, CSV or JSON.
 
+If you did several products, you get:
+  - one file per product, and
+  - one combined file with every product together
+    (called "reviews_all_products"), which is easier if you
+    want to compare them in a single sheet.
+
 Your files are also saved in the "output" folder, right here
 next to this file.
+
+If one product in your list fails - a wrong code, or a product
+that does not exist on that marketplace - the rest still finish
+normally. The results screen says which one had a problem and
+why.
 
 
 -----------------------------------------------------------

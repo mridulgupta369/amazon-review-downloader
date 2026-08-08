@@ -17,12 +17,13 @@
   <!-- ---------------- setup ---------------- -->
   <section class="card" id="setup">
     <div class="field">
-      <label for="asin">Product ASIN</label>
-      <div class="row">
-        <input id="asin" maxlength="180" placeholder="B08H2Y91P1 or paste the product URL" autocomplete="off">
-        <button class="ghost" id="detect" type="button">Find marketplace</button>
+      <label for="asins">Products</label>
+      <textarea id="asins" rows="4" spellcheck="false" autocomplete="off"
+        placeholder="B08H2Y91P1&#10;B07XYZ1234&#10;or paste product links, one per line"></textarea>
+      <div class="row-between">
+        <p class="hint">One per line. Bare ASINs or full Amazon links both work.</p>
+        <span class="counter" id="asin-count">no products yet</span>
       </div>
-      <p class="hint">The 10-character code in any Amazon product link, after <code>/dp/</code>.</p>
       <p class="note" id="detect-note" hidden></p>
     </div>
 
@@ -40,7 +41,14 @@
         <option value="amazon.es">amazon.es &mdash; Spain</option>
         <option value="amazon.co.jp">amazon.co.jp &mdash; Japan</option>
       </select>
-      <p class="hint">An ASIN only works on the marketplace it belongs to. Unsure? Use <em>Find marketplace</em>.</p>
+      <label class="checkline">
+        <input type="checkbox" id="auto-detect">
+        <span>Work out the marketplace for each product automatically</span>
+      </label>
+      <p class="hint">
+        An ASIN only works on the marketplace it belongs to. Tick the box if your
+        list mixes countries, or if you are not sure. It adds a few seconds per product.
+      </p>
     </div>
 
     <div class="field">
@@ -91,13 +99,21 @@
       <button id="stop" class="ghost danger">Stop</button>
     </div>
 
+    <div class="bar-label"><span>Whole batch</span><span id="batch-count"></span></div>
     <div class="bar"><div class="bar-fill" id="bar"></div></div>
 
+    <div class="bar-label sub-bar" id="product-bar-label" hidden>
+      <span id="product-name"></span><span id="product-pct"></span>
+    </div>
+    <div class="bar thin" id="product-bar-wrap" hidden>
+      <div class="bar-fill alt" id="product-bar"></div>
+    </div>
+
     <div class="stats">
-      <div class="stat"><span class="num" id="s-reviews">0</span><span class="lbl">reviews so far</span></div>
+      <div class="stat"><span class="num" id="s-all">0</span><span class="lbl">reviews total</span></div>
+      <div class="stat"><span class="num" id="s-reviews">0</span><span class="lbl">this product</span></div>
       <div class="stat"><span class="num" id="s-total">&mdash;</span><span class="lbl">Amazon reports</span></div>
       <div class="stat"><span class="num" id="s-pct">0%</span><span class="lbl">complete</span></div>
-      <div class="stat"><span class="num" id="s-seg">0/0</span><span class="lbl">filters done</span></div>
       <div class="stat"><span class="num" id="s-elapsed">0:00</span><span class="lbl">elapsed</span></div>
       <div class="stat"><span class="num" id="s-eta">&mdash;</span><span class="lbl">est. left</span></div>
     </div>
@@ -105,6 +121,8 @@
     <div class="current" id="current" hidden>
       <span class="dot"></span><span id="current-label"></span>
     </div>
+
+    <ul class="queue" id="queue"></ul>
 
     <details class="log-wrap">
       <summary>Activity log</summary>
@@ -116,9 +134,15 @@
   <section class="card" id="results" hidden>
     <h2>Done</h2>
     <div class="result-summary" id="result-summary"></div>
-    <div class="downloads" id="downloads"></div>
+
+    <h3 class="sub-head" id="combined-head" hidden>Everything in one file</h3>
+    <div class="downloads" id="combined-downloads"></div>
+
+    <h3 class="sub-head">Per product</h3>
+    <table class="results-table"><tbody id="results-rows"></tbody></table>
+
     <p class="note" id="cap-note" hidden></p>
-    <button id="again" class="ghost">Download another product</button>
+    <button id="again" class="ghost">Download more products</button>
   </section>
 
   <footer>
