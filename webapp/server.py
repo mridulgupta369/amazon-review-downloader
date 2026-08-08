@@ -198,38 +198,33 @@ def _run_batch(products: list[dict], stars: list[int], coverage: str, formats: l
             should_stop=job.stop_flag.is_set,
             channel="auto",
         ) as scraper:
-            # --- sign-in gate -------------------------------------------
-            # Nothing is scraped until this passes. Amazon shows a signed-out
-            # client about nine reviews, so continuing without it would
-            # produce a run that looks successful and is worthless.
-            if not scraper.signed_in():
+            # Amazon sessions are per-marketplace, so a batch spanning
+            # amazon.com and amazon.in needs a sign-in for each. Signing into
+            # one and assuming the rest silently scrapes them signed-out.
+            signed_in_domains: set[str] = set()
+
+            def ensure_signed_in(domain: str) -> bool:
+                """Gate scraping on this marketplace. Nothing runs until it passes."""
+                if domain in signed_in_domains or scraper.signed_in(domain):
+                    signed_in_domains.add(domain)
+                    return True
+
                 job.awaiting_signin = True
-                scraper.open_signin_page()
+                scraper.open_signin_page(domain)
                 job.emit(
                     stage="signin",
                     message=(
-                        "Please sign in to Amazon in the Chrome window that just "
+                        f"Please sign in to {domain} in the Chrome window that just "
                         "opened - including any one-time code Amazon texts you. "
-                        "The download starts by itself the moment you are through."
+                        "The download continues by itself the moment you are through."
                     ),
+                    domain=domain,
                 )
-                signed_in = scraper.wait_for_signin(timeout_s=SIGNIN_TIMEOUT)
+                ok = scraper.wait_for_signin(timeout_s=SIGNIN_TIMEOUT, domain=domain)
                 job.awaiting_signin = False
-
-                if not signed_in:
-                    reason = (
-                        "Stopped before signing in."
-                        if job.stop_flag.is_set()
-                        else (
-                            f"No sign-in after {_friendly_duration(SIGNIN_TIMEOUT)}, so "
-                            "nothing was downloaded. Amazon only shows a handful of "
-                            "reviews to signed-out visitors, so there was no point "
-                            "continuing. Start again when you are ready to sign in."
-                        )
-                    )
-                    job.error = reason
-                    job.emit(stage="error", message=reason)
-                    return
+                if ok:
+                    signed_in_domains.add(domain)
+                return ok
 
             for index, product in enumerate(products, start=1):
                 if job.stop_flag.is_set():
@@ -245,6 +240,26 @@ def _run_batch(products: list[dict], stars: list[int], coverage: str, formats: l
                 store = ReviewStore(asin, OUTPUT_DIR, star_filter=star_ints)
                 stores.append(store)
                 scraper.retarget(asin, domain, store)
+
+                # Gate on THIS product's marketplace before touching it.
+                if not ensure_signed_in(domain):
+                    reason = (
+                        "Stopped before signing in."
+                        if job.stop_flag.is_set()
+                        else (
+                            f"Not signed in to {domain} after "
+                            f"{_friendly_duration(SIGNIN_TIMEOUT)}. Skipped, because "
+                            "Amazon shows signed-out visitors only a handful of reviews."
+                        )
+                    )
+                    job.results.append({
+                        "asin": asin, "domain": domain, "ok": False,
+                        "reviews": 0, "error": reason, "summary": {}, "files": [],
+                    })
+                    job.emit(stage="log", message=f"  {asin}: {reason}")
+                    if job.stop_flag.is_set():
+                        break
+                    continue
 
                 job.emit(
                     stage="product_start",
@@ -273,6 +288,16 @@ def _run_batch(products: list[dict], stars: list[int], coverage: str, formats: l
                 # reporting as one - say so rather than shipping an empty file.
                 if not error and len(store) == 0:
                     error = "No reviews found for this product."
+
+                # Review pages demanded a sign-in, so everything collected came
+                # from the product page - a handful out of possibly thousands.
+                # Reporting that as success is how a broken run looks fine.
+                if not error and store.login_blocked:
+                    error = (
+                        f"Amazon asked for a sign-in on {domain}, so only the few "
+                        "reviews shown on the product page were collected. Sign in "
+                        "to that marketplace and run it again for the full set."
+                    )
 
                 entry = {
                     "asin": asin, "domain": domain,

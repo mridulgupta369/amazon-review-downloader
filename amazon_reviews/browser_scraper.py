@@ -43,6 +43,33 @@ window.navigator.permissions.query = (p) => (
 """
 
 
+#: Amazon's auth-token cookie names. The suffix is marketplace-specific
+#: (at-main on .com, at-acbin on .in), so match on the prefix.
+AUTH_COOKIE_PREFIXES = ("at-", "sess-at-")
+
+
+def auth_cookie_for_domain(cookies: list[dict], domain: str) -> bool:
+    """Is there a valid Amazon auth cookie for THIS marketplace?
+
+    Kept as a plain function so the domain matching can be tested without a
+    browser. Getting it wrong is expensive: a check that ignored the domain
+    let one sign-in satisfy a whole mixed batch, and every other marketplace
+    then scraped signed-out while still reporting success.
+    """
+    domain = (domain or "").lstrip(".").lower()
+    for cookie in cookies:
+        name = cookie.get("name", "")
+        if not name.startswith(AUTH_COOKIE_PREFIXES) or not cookie.get("value"):
+            continue
+        cookie_domain = (cookie.get("domain") or "").lstrip(".").lower()
+        # ".amazon.com" covers "www.amazon.com" but must never cover "amazon.in".
+        if cookie_domain and (
+            domain == cookie_domain or domain.endswith("." + cookie_domain)
+        ):
+            return True
+    return False
+
+
 class BrowserScraper:
     def __init__(
         self,
@@ -240,35 +267,39 @@ class BrowserScraper:
     #: (at-main on .com, at-acbin on .in), so match on the prefix.
     _AUTH_COOKIE_PREFIXES = ("at-", "sess-at-")
 
-    def _auth_cookie_present(self) -> bool:
-        """Detect sign-in from cookies, without navigating anywhere.
+    def _auth_cookie_present(self, domain: str | None = None) -> bool:
+        """Detect sign-in from cookies for ONE marketplace.
 
-        Deliberately does not load a page: the old check called goto(), which
-        would navigate away from the sign-in form while the user was typing
-        into it.
+        The domain check is essential, not tidiness: Amazon sessions are
+        per-marketplace. Signing in on amazon.com sets at-main on .amazon.com
+        and leaves you a stranger on amazon.in, which needs at-acbin. A check
+        that ignored the domain passed the sign-in gate for a whole mixed
+        batch, after which every other marketplace scraped signed-out and
+        quietly returned only the handful of reviews on the product page.
+
+        Deliberately does not load a page: an earlier version called goto(),
+        which navigated away from the sign-in form as the user typed into it.
         """
         try:
-            for cookie in self._context.cookies():
-                name = cookie.get("name", "")
-                if name.startswith(self._AUTH_COOKIE_PREFIXES) and cookie.get("value"):
-                    return True
+            return auth_cookie_for_domain(self._context.cookies(), domain or self.domain)
         except Exception as exc:
             log.debug("cookie read failed: %s", exc)
-        return False
+            return False
 
-    def signed_in(self) -> bool:
-        return self._auth_cookie_present()
+    def signed_in(self, domain: str | None = None) -> bool:
+        return self._auth_cookie_present(domain)
 
-    def open_signin_page(self) -> None:
+    def open_signin_page(self, domain: str | None = None) -> None:
         """Put the browser on Amazon's sign-in page and leave it there."""
         try:
             self._page.goto(
-                f"https://www.{self.domain}/ap/signin", wait_until="domcontentloaded"
+                f"https://www.{domain or self.domain}/ap/signin",
+                wait_until="domcontentloaded",
             )
         except Exception as exc:
             log.debug("could not open sign-in page: %s", exc)
 
-    def wait_for_signin(self, timeout_s: float = 900) -> bool:
+    def wait_for_signin(self, timeout_s: float = 900, domain: str | None = None) -> bool:
         """Block until the user has signed in, or the deadline passes.
 
         Generous by default: entering a password, then waiting for an OTP text
@@ -546,6 +577,7 @@ class BrowserScraper:
             except BlockedError as exc:
                 if exc.kind == "login":
                     # No point walking the remaining segments; they all need auth.
+                    self.store.login_blocked = True
                     self.progress(
                         "  Amazon is asking for a sign-in on the review pages, so only "
                         "the product-page reviews are reachable.\n"

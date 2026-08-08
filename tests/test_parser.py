@@ -305,6 +305,44 @@ def test_single_product_store_still_dedupes_by_review_id():
         assert len(store) == len(parsed.reviews)
 
 
+def test_auth_cookie_is_scoped_to_one_marketplace():
+    """Amazon sessions do not cross marketplaces.
+
+    Ignoring the cookie domain let one sign-in satisfy a whole mixed batch;
+    every other marketplace then scraped signed-out, collected only the few
+    reviews on the product page, and still reported success.
+    """
+    from amazon_reviews.browser_scraper import auth_cookie_for_domain as auth
+
+    com = [{"name": "at-main", "value": "x" * 40, "domain": ".amazon.com"}]
+    india = [{"name": "at-acbin", "value": "x" * 40, "domain": ".amazon.in"}]
+
+    assert auth(com, "amazon.com") is True
+    assert auth(com, "www.amazon.com") is True
+    assert auth(com, "amazon.in") is False        # the bug
+    assert auth(india, "amazon.in") is True
+    assert auth(india, "amazon.com") is False
+    # a session cookie is not an auth cookie
+    assert auth([{"name": "session-id", "value": "x", "domain": ".amazon.com"}], "amazon.com") is False
+    # an empty value is not a session
+    assert auth([{"name": "at-main", "value": "", "domain": ".amazon.com"}], "amazon.com") is False
+    assert auth([], "amazon.com") is False
+
+
+def test_login_blocked_is_recorded_on_the_store():
+    """Product-page-only results must be distinguishable from a full run."""
+    from pathlib import Path as _P
+    import tempfile
+
+    from amazon_reviews.store import ReviewStore
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ReviewStore("TESTLOGIN", _P(tmp))
+        assert store.summary()["login_blocked"] is False
+        store.login_blocked = True
+        assert store.summary()["login_blocked"] is True
+
+
 def test_keyword_phase_exists_only_at_max():
     from amazon_reviews.segments import PHASE_KEYWORD
 

@@ -180,6 +180,31 @@ handled it - a batch must not re-prompt for every product.
 texted OTP, and typing that in. Do not shorten it to something that feels
 reasonable for a machine.
 
+**Sign-in is PER MARKETPLACE.** This is not a detail - it silently wrecked a
+real 14-product batch. Amazon issues auth cookies per marketplace: signing in
+on amazon.com sets `at-main` on `.amazon.com` and leaves you anonymous on
+amazon.in, which needs `at-acbin` on `.amazon.in`.
+
+`auth_cookie_for_domain(cookies, domain)` therefore matches the cookie's
+**domain**, not just its name. An earlier version scanned every cookie in the
+context regardless of domain, so one sign-in satisfied the gate for a whole
+mixed batch; the other marketplaces then scraped signed-out, collected only
+the ~9 product-page reviews, and reported `ok=True`.
+
+How that failure looks in the data, worth recognising:
+```
+every review has found_via = "product-page"
+reviews_reported_by_amazon is empty for every product
+1-3 reviews per product instead of dozens
+```
+If you see that, the run was not authenticated for that marketplace.
+
+The batch calls `ensure_signed_in(domain)` before each product and keeps a set
+of already-authenticated domains, so the user is prompted once per marketplace
+rather than once per product. `store.login_blocked` records that review pages
+demanded a sign-in, and the UI reports such a product as a problem rather than
+a success.
+
 ### 3.6 ASINs are marketplace-specific
 
 `B08H2Y91P1` exists on **amazon.in** and 404s on .com/.co.uk/.de/.ca/.au/.jp.

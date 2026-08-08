@@ -73,6 +73,9 @@ class ReviewStore:
         # Segments that stopped at Amazon's cap rather than running out. These
         # are the pools worth attacking with keyword segments.
         self.capped_segments: set[str] = set()
+        # True when review pages demanded a sign-in, so anything collected came
+        # only from the product page and is a fraction of what exists.
+        self.login_blocked: bool = False
 
     # -- collection -------------------------------------------------------
 
@@ -141,6 +144,7 @@ class ReviewStore:
             # A non-empty list means Amazon truncated those pools; the numbers
             # for those ratings are floors, not totals.
             "capped_segments": sorted(self.capped_segments),
+            "login_blocked": self.login_blocked,
         }
 
     # -- checkpointing ----------------------------------------------------
